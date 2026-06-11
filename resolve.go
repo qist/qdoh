@@ -1,0 +1,170 @@
+package qdoh
+
+import (
+	"encoding/json"
+	"math"
+	"net"
+	"net/http"
+	"strings"
+
+	"github.com/miekg/dns"
+)
+
+// resolveResult represents a JSON DNS response for the /resolve endpoint.
+type resolveResult struct {
+	Name   string          `json:"Name"`
+	Type   string          `json:"Type"`
+	Status int             `json:"Status"`
+	TTL    uint32          `json:"TTL,omitempty"`
+	Answer []resolveAnswer `json:"Answer"`
+}
+
+type resolveAnswer struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	TTL  uint32 `json:"ttl"`
+	Data string `json:"data"`
+}
+
+// handleResolve handles /resolve JSON requests.
+func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"Error": "method not allowed"})
+		return
+	}
+
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"Error": "missing required 'name' parameter"})
+		return
+	}
+
+	qtypeStr := r.URL.Query().Get("type")
+	if qtypeStr == "" {
+		qtypeStr = "A"
+	}
+	qtype, ok := dns.StringToType[strings.ToUpper(qtypeStr)]
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"Error": "invalid query type"})
+		return
+	}
+
+	if !strings.HasSuffix(name, ".") {
+		name = name + "."
+	}
+
+	// Determine client IP for EDNS0 Client Subnet.
+	var clientIP net.IP
+	if cip := r.URL.Query().Get("cip"); cip != "" {
+		clientIP = net.ParseIP(cip)
+	} else if q.edns0 {
+		clientIP = clientIPFromRequest(r)
+	}
+
+	msg := new(dns.Msg)
+	msg.SetQuestion(name, qtype)
+	msg.RecursionDesired = true
+
+	if clientIP != nil {
+		msg.SetEdns0(4096, false)
+		if opt := msg.IsEdns0(); opt != nil {
+			family := uint16(1)
+			mask := uint8(24)
+			if clientIP.To4() == nil {
+				family = 2
+				mask = 48
+			}
+			opt.Option = append(opt.Option, &dns.EDNS0_SUBNET{
+				Code:          dns.EDNS0SUBNET,
+				Family:        family,
+				SourceNetmask: mask,
+				SourceScope:   0,
+				Address:       clientIP,
+			})
+		}
+	}
+
+	ctx := buildContext(r)
+	dw := newResponseWriter(r)
+	resp, rr := q.serveDNS(ctx, dw, msg)
+
+	if resp == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"Error": "no response"})
+		return
+	}
+
+	result := toResolveJSON(resp, qtypeStr)
+	writeJSON(w, http.StatusOK, result)
+
+	logRequest(ctx, dw, msg, rr, q.logFmt)
+}
+
+// writeJSON writes a JSON HTTP response.
+func writeJSON(w http.ResponseWriter, code int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// toResolveJSON converts a DNS message to a JSON response.
+func toResolveJSON(msg *dns.Msg, qtypeStr string) resolveResult {
+	result := resolveResult{
+		Name:   msg.Question[0].Name,
+		Type:   qtypeStr,
+		Status: msg.Rcode,
+		Answer: make([]resolveAnswer, 0, len(msg.Answer)),
+	}
+	if msg.Rcode != dns.RcodeSuccess {
+		return result
+	}
+	var minTTL uint32 = math.MaxUint32
+	for _, rr := range msg.Answer {
+		h := rr.Header()
+		result.Answer = append(result.Answer, resolveAnswer{
+			Name: h.Name,
+			Type: dns.TypeToString[h.Rrtype],
+			TTL:  h.Ttl,
+			Data: rrData(rr),
+		})
+		if h.Ttl < minTTL {
+			minTTL = h.Ttl
+		}
+	}
+	if len(result.Answer) > 0 {
+		result.TTL = minTTL
+	}
+	return result
+}
+
+// rrData extracts the data field from a DNS resource record.
+func rrData(rr dns.RR) string {
+	switch v := rr.(type) {
+	case *dns.A:
+		return v.A.String()
+	case *dns.AAAA:
+		return v.AAAA.String()
+	case *dns.CNAME:
+		return v.Target
+	case *dns.MX:
+		return v.Mx
+	case *dns.NS:
+		return v.Ns
+	case *dns.TXT:
+		return strings.Join(v.Txt, " ")
+	case *dns.SRV:
+		return v.Target
+	case *dns.SOA:
+		return v.Ns
+	case *dns.PTR:
+		return v.Ptr
+	case *dns.CAA:
+		return v.Value
+	default:
+		s := rr.String()
+		header := rr.Header().String()
+		if strings.HasPrefix(s, header) {
+			return strings.TrimSpace(s[len(header):])
+		}
+		return s
+	}
+}
