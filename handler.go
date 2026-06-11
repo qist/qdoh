@@ -9,7 +9,6 @@ import (
 	"strconv"
 
 	"github.com/coredns/coredns/core/dnsserver"
-	"github.com/coredns/coredns/plugin/pkg/dnstest"
 
 	"github.com/miekg/dns"
 )
@@ -32,42 +31,31 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 		addECSFromHTTP(msg, r)
 	}
 
+	if q.Next == nil {
+		http.Error(w, "plugin chain not ready", http.StatusServiceUnavailable)
+		return
+	}
+
 	ctx := buildContext(r)
 	dw := newResponseWriter(r)
-	resp, rr := q.serveDNS(ctx, dw, msg)
+	q.Next.ServeDNS(ctx, dw, msg)
 
-	if resp == nil {
+	if dw.msg == nil {
 		http.Error(w, "No response", http.StatusInternalServerError)
 		return
 	}
 
-	buf, err := resp.Pack()
+	buf, err := dw.msg.Pack()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Cache-Control", fmt.Sprintf("max-age=%d", minTTL(resp)))
+	w.Header().Set("Cache-Control", fmt.Sprintf("max-age=%d", minTTL(dw.msg)))
 	w.Header().Set("Content-Length", strconv.Itoa(len(buf)))
 	w.WriteHeader(http.StatusOK)
 	w.Write(buf)
-
-	logRequest(ctx, dw, msg, rr, q.logFmt)
-}
-
-func (q *QDOH) serveDNS(ctx context.Context, w *responseWriter, msg *dns.Msg) (*dns.Msg, *dnstest.Recorder) {
-	if q.logFmt == "" {
-		q.Next.ServeDNS(ctx, w, msg)
-		return w.msg, nil
-	}
-
-	rr := dnstest.NewRecorder(w)
-	q.Next.ServeDNS(ctx, rr, msg)
-	if rr.Msg == nil {
-		rr.Msg = w.msg
-	}
-	return rr.Msg, rr
 }
 
 // buildContext creates a context with CoreDNS keys for the plugin chain.

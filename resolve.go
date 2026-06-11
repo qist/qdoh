@@ -84,19 +84,22 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if q.Next == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"Error": "plugin chain not ready"})
+		return
+	}
+
 	ctx := buildContext(r)
 	dw := newResponseWriter(r)
-	resp, rr := q.serveDNS(ctx, dw, msg)
+	q.Next.ServeDNS(ctx, dw, msg)
 
-	if resp == nil {
+	if dw.msg == nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"Error": "no response"})
 		return
 	}
 
-	result := toResolveJSON(resp, qtypeStr)
+	result := toResolveJSON(dw.msg, qtypeStr)
 	writeJSON(w, http.StatusOK, result)
-
-	logRequest(ctx, dw, msg, rr, q.logFmt)
 }
 
 // writeJSON writes a JSON HTTP response.

@@ -1,7 +1,3 @@
-// Package qdoh implements a standalone DNS-over-HTTPS server with both
-// /dns-query (RFC 8484) and /resolve (JSON) endpoints. It runs its own
-// HTTPS server independently of CoreDNS's built-in server, requiring
-// zero modifications to upstream code.
 package qdoh
 
 import (
@@ -20,35 +16,27 @@ import (
 const pluginName = "qdoh"
 
 func init() {
-	caddy.RegisterPlugin(pluginName, caddy.Plugin{
-		ServerType: "dns",
-		Action:     setup,
-	})
+	caddy.RegisterPlugin(pluginName, caddy.Plugin{ServerType: "dns", Action: setup})
 }
 
 // QDOH is the plugin configuration.
 type QDOH struct {
-	Next     plugin.Handler
-	addr     string
-	edns0    bool
-	resolve  bool
-	quic     bool
-	logFmt   string // log format string, empty = no logging
-	tlsCert  string
-	tlsKey   string
-	ln       net.Listener
-	srv      *http.Server
-	h3srv    *http3.Server
+	Next    plugin.Handler
+	addr    string
+	edns0   bool
+	resolve bool
+	quic    bool
+	tlsCert string
+	tlsKey  string
+	ln      net.Listener
+	udpConn net.PacketConn
+	srv     *http.Server
+	h3srv   *http3.Server
 }
 
 func setup(c *caddy.Controller) error {
-	q := &QDOH{edns0: true}
-
-	addr, err := parseKey(c.Key)
-	if err != nil {
-		return c.Errf("invalid address: %v", err)
-	}
-	q.addr = addr
+	conf := dnsserver.GetConfig(c)
+	q := &QDOH{edns0: true, addr: parseAddr(c)}
 
 	for c.Next() {
 		for c.NextBlock() {
@@ -79,12 +67,6 @@ func setup(c *caddy.Controller) error {
 					return c.ArgErr()
 				}
 				q.resolve = true
-			case "log":
-				args := c.RemainingArgs()
-				if len(args) != 1 {
-					return c.ArgErr()
-				}
-				q.logFmt = args[0]
 			case "quic":
 				args := c.RemainingArgs()
 				if len(args) > 0 {
@@ -101,29 +83,51 @@ func setup(c *caddy.Controller) error {
 		return c.Errf("tls cert and key are required")
 	}
 
-	// Prevent CoreDNS from creating its own DNS server for this config,
-	// since qdoh runs its own HTTP server on the same address.
-	conf := dnsserver.GetConfig(c)
+	// Prevent CoreDNS from creating a DNS server (we run our own HTTP server).
 	conf.ListenHosts = nil
 
-	// Capture the plugin chain.
-	conf.AddPlugin(func(next plugin.Handler) plugin.Handler {
-		q.Next = next
-		return q
+	// Compile plugin chain in OnStartup — all directives have been processed
+	// by then, so conf.Plugin contains the full chain (forward, log, etc.).
+	c.OnStartup(func() error {
+		log.Infof("compiling plugin chain: %d plugins", len(conf.Plugin))
+		var chain plugin.Handler
+		for i := len(conf.Plugin) - 1; i >= 0; i-- {
+			chain = conf.Plugin[i](chain)
+		}
+		q.Next = chain
+		log.Infof("chain compiled: Next=%v", q.Next != nil)
+		return q.start()
 	})
-
-	c.OnStartup(func() error { return q.start() })
 	c.OnShutdown(func() error {
-		if q.h3srv != nil {
-			q.h3srv.Close()
-		}
-		if q.srv != nil {
-			q.srv.Shutdown(context.Background())
-		}
+		q.stop()
 		return nil
 	})
 
 	return nil
+}
+
+// parseAddr extracts the listen address from the server block keys.
+func parseAddr(c *caddy.Controller) string {
+	keys := c.ServerBlockKeys
+	if len(keys) == 0 {
+		keys = []string{c.Key}
+	}
+	for _, key := range keys {
+		if len(key) > 7 && key[:7] == "qdoh://" {
+			hostPort := key[7:]
+			if host, port, err := net.SplitHostPort(hostPort); err == nil {
+				if host == "." {
+					host = ""
+				}
+				return net.JoinHostPort(host, port)
+			}
+			if hostPort == "." || hostPort == "" {
+				return ":443"
+			}
+			return hostPort + ":443"
+		}
+	}
+	return ":443"
 }
 
 // Name implements plugin.Handler.
@@ -132,20 +136,4 @@ func (q *QDOH) Name() string { return pluginName }
 // ServeDNS implements plugin.Handler — passthrough.
 func (q *QDOH) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
 	return plugin.NextOrFailure(q.Name(), q.Next, ctx, w, r)
-}
-
-// parseKey extracts the listen address from the server block key.
-// "qdoh://.:443" → ":443", "qdoh://127.0.0.1:8443" → "127.0.0.1:8443"
-func parseKey(key string) (string, error) {
-	hostPort := key
-	if idx := len("qdoh://"); len(key) > idx && key[:idx] == "qdoh://" {
-		hostPort = key[idx:]
-	}
-	if _, _, err := net.SplitHostPort(hostPort); err != nil {
-		if hostPort != "" {
-			return hostPort + ":443", nil
-		}
-		return ":443", nil
-	}
-	return hostPort, nil
 }
