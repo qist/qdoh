@@ -94,7 +94,6 @@ func TestSetup(t *testing.T) {
 	}
 
 	for i, tc := range tests {
-		qdohInstances = make(map[int]*QDOH) // reset between tests
 		c := caddy.NewTestController("dns", tc.input)
 		err := setup(c)
 
@@ -125,8 +124,8 @@ func TestParseAddr(t *testing.T) {
 		{[]string{"qdoh://127.0.0.1:443"}, "", "127.0.0.1:443"},
 		{[]string{"qdoh://[::1]:443"}, "", "[::1]:443"},
 		{[]string{"qdoh://."}, "", ":443"},
-		{nil, "qdoh://.:443", ":443"},        // fallback to c.Key
-		{nil, "", ":443"},                      // no key at all
+		{nil, "qdoh://.:443", ":443"}, // fallback to c.Key
+		{nil, "", ":443"},             // no key at all
 	}
 
 	for _, tc := range tests {

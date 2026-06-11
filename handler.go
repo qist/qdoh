@@ -21,6 +21,12 @@ const (
 
 // handleDNSQuery handles standard DNS-over-HTTPS requests (RFC 8484).
 func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
+	if !q.acquire() {
+		http.Error(w, "server busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer q.release()
+
 	msg, err := decodeRequest(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -56,6 +62,24 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(buf)))
 	w.WriteHeader(http.StatusOK)
 	w.Write(buf)
+}
+
+func (q *QDOH) acquire() bool {
+	if q.inFlight == nil {
+		return true
+	}
+	select {
+	case q.inFlight <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (q *QDOH) release() {
+	if q.inFlight != nil {
+		<-q.inFlight
+	}
 }
 
 // buildContext creates a context with CoreDNS keys for the plugin chain.

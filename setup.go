@@ -21,17 +21,18 @@ func init() {
 
 // QDOH is the plugin configuration.
 type QDOH struct {
-	Next    plugin.Handler
-	addr    string
-	edns0   bool
-	resolve bool
-	quic    bool
-	tlsCert string
-	tlsKey  string
-	ln      net.Listener
-	udpConn net.PacketConn
-	srv     *http.Server
-	h3srv   *http3.Server
+	Next     plugin.Handler
+	addr     string
+	edns0    bool
+	resolve  bool
+	quic     bool
+	tlsCert  string
+	tlsKey   string
+	ln       net.Listener
+	udpConn  net.PacketConn
+	srv      *http.Server
+	h3srv    *http3.Server
+	inFlight chan struct{}
 }
 
 func setup(c *caddy.Controller) error {

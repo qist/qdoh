@@ -22,6 +22,7 @@ const (
 	writeTimeout      = 10 * time.Second
 	idleTimeout       = 120 * time.Second
 	maxHeaderBytes    = 16 << 10
+	maxInFlight       = 8192
 )
 
 // start launches the standalone HTTPS (and optionally HTTP/3) server.
@@ -64,6 +65,7 @@ func (q *QDOH) start() error {
 
 	q.ln = ln
 	q.udpConn = udpConn
+	q.inFlight = make(chan struct{}, maxInFlight)
 	q.srv = &http.Server{
 		Addr:              q.addr,
 		Handler:           mux,
@@ -89,14 +91,14 @@ func (q *QDOH) start() error {
 			Handler:   mux,
 			TLSConfig: h3TLS,
 			QUICConfig: &quic.Config{
-				HandshakeIdleTimeout:         5 * time.Second,
-				MaxIdleTimeout:               30 * time.Second,
-				KeepAlivePeriod:              15 * time.Second,
-				MaxIncomingStreams:           128,
-				InitialStreamReceiveWindow:   64 << 10,
-				MaxStreamReceiveWindow:       256 << 10,
+				HandshakeIdleTimeout:           5 * time.Second,
+				MaxIdleTimeout:                 30 * time.Second,
+				KeepAlivePeriod:                15 * time.Second,
+				MaxIncomingStreams:             128,
+				InitialStreamReceiveWindow:     64 << 10,
+				MaxStreamReceiveWindow:         256 << 10,
 				InitialConnectionReceiveWindow: 128 << 10,
-				MaxConnectionReceiveWindow:   1 << 20,
+				MaxConnectionReceiveWindow:     1 << 20,
 			},
 		}
 		go func() {

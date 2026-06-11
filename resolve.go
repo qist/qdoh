@@ -32,6 +32,11 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"Error": "method not allowed"})
 		return
 	}
+	if !q.acquire() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"Error": "server busy"})
+		return
+	}
+	defer q.release()
 
 	name := r.URL.Query().Get("name")
 	if name == "" {

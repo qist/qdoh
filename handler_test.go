@@ -108,6 +108,20 @@ func TestHandleDNSQuery_MethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestHandleDNSQuery_Overloaded(t *testing.T) {
+	q := &QDOH{Next: &mockNext{}, edns0: false, inFlight: make(chan struct{}, 1)}
+	q.inFlight <- struct{}{}
+
+	req := httptest.NewRequest(http.MethodGet, "/dns-query?dns=x", nil)
+	w := httptest.NewRecorder()
+
+	q.handleDNSQuery(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected status 503, got %d", w.Code)
+	}
+}
+
 func TestHandleResolve_GET(t *testing.T) {
 	q := &QDOH{Next: &mockNext{}, edns0: false, resolve: true}
 
@@ -158,6 +172,20 @@ func TestHandleResolve_MethodNotAllowed(t *testing.T) {
 
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("expected status 405, got %d", w.Code)
+	}
+}
+
+func TestHandleResolve_Overloaded(t *testing.T) {
+	q := &QDOH{Next: &mockNext{}, edns0: false, resolve: true, inFlight: make(chan struct{}, 1)}
+	q.inFlight <- struct{}{}
+
+	req := httptest.NewRequest(http.MethodGet, "/resolve?name=example.com", nil)
+	w := httptest.NewRecorder()
+
+	q.handleResolve(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected status 503, got %d", w.Code)
 	}
 }
 
