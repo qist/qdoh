@@ -1,16 +1,17 @@
 # qdoh
 
-CoreDNS 自包含 DNS-over-HTTPS 插件。独立运行 HTTPS 服务器，同时提供 `/dns-query`（RFC 8484）和 `/resolve`（JSON）两个端点，**零上游代码修改**。
+CoreDNS DNS-over-HTTPS 插件。独立运行 HTTPS 服务器，同时提供 `/dns-query`（RFC 8484）和 `/resolve`（JSON）两个端点。
 
 ## 特性
 
 - 独立 HTTPS 服务器，不依赖 CoreDNS 内置 `ServerHTTPS`
 - `/dns-query` — 标准 DoH 端点（RFC 8484，GET/POST）
 - `/resolve` — JSON 解析接口（GET）
-- EDNS0 Client Subnet 自动注入
+- EDNS0 Client Subnet 注入（`cip` 参数或自动提取）
 - 支持 `X-Forwarded-For`、`X-Real-IP` 反向代理头
 - 可选 HTTP/3（QUIC）支持
-- 完全自包含，无需修改 `core/dnsserver/` 任何文件
+- 平滑 reload（SO_REUSEPORT）
+- 与官方插件兼容（forward、cache、log、hosts 等）
 
 ## 编译安装
 
@@ -18,29 +19,48 @@ CoreDNS 自包含 DNS-over-HTTPS 插件。独立运行 HTTPS 服务器，同时�
 git clone https://github.com/coredns/coredns.git coredns
 cd coredns
 git clone https://github.com/qist/qdoh.git plugin/qdoh
-sed -i '/^https3:https3$/a qdoh:qdoh' plugin.cfg
+
+# 应用上游补丁（注册 qdoh 传输协议）
+patch -p1 < plugin/qdoh/qdoh.patch
+
+# 生成代码并编译
 go generate
 make
 ```
+
+### 补丁说明
+
+`qdoh.patch` 修改 4 个上游文件（共 +19 行）：
+
+| 文件 | 改动 |
+|------|------|
+| `plugin/pkg/transport/transport.go` | +3 行：`QDOH` 常量和端口 |
+| `plugin/pkg/parse/transport.go` | +4 行：`qdoh://` 协议识别 |
+| `core/dnsserver/register.go` | +9 行：端口默认值 + 服务器创建 |
+| `plugin.cfg` | +1 行：`qdoh:qdoh` 指令注册 |
 
 ## 配置
 
 ```corefile
 qdoh://.:443 {
-    tls /path/to/fullchain.crt /path/to/private.key
-    edns0 on
-    resolve
-    quic
-    log . "{remote} {type} {name} {class} {size} {rcode} {duration}"
-    forward . 127.0.0.1:53 {
+    qdoh {
+        tls /path/to/fullchain.crt /path/to/private.key
+        edns0 on
+        resolve
+        quic
+    }
+    forward . 8.8.8.8 1.1.1.1 {
         max_concurrent 1000
     }
+    log . "{remote} {type} {name} {class} {size} {rcode} {duration}"
     reload 6s
     loadbalance
 }
 ```
 
-### 指令
+### 指令说明
+
+`qdoh {}` 块内指令（qdoh 自有）：
 
 | 指令 | 说明 |
 |------|------|
@@ -48,7 +68,17 @@ qdoh://.:443 {
 | `edns0 on/off` | 自动注入 EDNS0 Client Subnet（默认 on） |
 | `resolve` | 启用 `/resolve` JSON 接口 |
 | `quic` | 启用 HTTP/3（QUIC），同端口 UDP 监听 |
-| `log . "<format>"` | 请求日志，支持官方 replacer 占位符 |
+
+`qdoh {}` 块外指令（CoreDNS 官方）：
+
+| 指令 | 说明 |
+|------|------|
+| `forward` | 上游 DNS 转发 |
+| `log` | 请求日志 |
+| `reload` | 配置热重载 |
+| `loadbalance` | 负载均衡 |
+| `cache` | DNS 缓存 |
+| `hosts` | hosts 文件解析 |
 
 ### 端口
 
@@ -108,9 +138,11 @@ curl -sk "https://localhost:443/resolve?name=example.com&cip=8.8.8.8"
 
 客户端 IP 优先级：`X-Forwarded-For` > `X-Real-IP` > `RemoteAddr`
 
+**注意**：ECS 生效需要上游 DNS 支持 EDNS0 Client Subnet（如 8.8.8.8、1.1.1.1）。
+
 ## 日志
 
-使用官方 `replacer` 格式，与 `log` 插件语法一致：
+使用 CoreDNS 官方 `log` 插件，配置在 `qdoh {}` 块外面：
 
 ```
 log . "{remote} {type} {name} {class} {size} {rcode} {duration}"
@@ -135,14 +167,6 @@ log . "{remote} {type} {name} {class} {size} {rcode} {duration}"
 | `{>do}` | DNSSEC OK | `false` |
 | `{>bufsize}` | 缓冲区大小 | `4096` |
 | `{>rflags}` | 响应标志 | `qr,rd,ra` |
-
-日志输出到 CoreDNS 标准日志，格式为：
-
-```
-[INFO] plugin/qdoh: 10.0.0.1 A example.com. IN 45 NOERROR 0.002s
-```
-
-不写 `log` 指令则不输出请求日志。
 
 ## 插件兼容性
 
@@ -199,11 +223,13 @@ qdoh 独立服务器（:443）
 
 ```
 plugin/qdoh/
-├── README.md    # 本文档
-├── setup.go     # 插件注册、Corefile 解析、QDOH 结构体
-├── server.go    # HTTPS 服务器启动
-├── handler.go   # /dns-query HTTP 处理器、RFC 8484 编解码
-├── resolve.go   # /resolve JSON 处理器、响应类型、RR 数据提取
-├── edns0.go     # EDNS0 Client Subnet 注入、客户端 IP 提取
-└── writer.go    # dns.ResponseWriter 实现（捕获 DNS 响应）
+├── qdoh.patch       # 上游补丁（+19 行）
+├── README.md        # 本文档
+├── setup.go         # 插件注册、配置解析、插件链编译
+├── server.go        # HTTPS/HTTP3 服务器、SO_REUSEPORT、平滑 reload
+├── handler.go       # /dns-query HTTP 处理器、RFC 8484 编解码
+├── resolve.go       # /resolve JSON 处理器、EDNS0 注入
+├── edns0.go         # EDNS0 Client Subnet、客户端 IP 提取
+├── writer.go        # dns.ResponseWriter 实现
+└── *_test.go        # 测试用例
 ```

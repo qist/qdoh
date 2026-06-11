@@ -1,0 +1,75 @@
+diff --git a/core/dnsserver/register.go b/core/dnsserver/register.go
+index 3c7610b83..23c4d4796 100644
+--- a/core/dnsserver/register.go
++++ b/core/dnsserver/register.go
+@@ -90,6 +90,8 @@ func (h *dnsContext) InspectServerBlocks(_sourceFile string, serverBlocks []cadd
+ 					port = transport.HTTPSPort
+ 				case transport.HTTPS3:
+ 					port = transport.HTTPSPort
++				case transport.QDOH:
++					port = transport.QDOHPort
+ 				}
+ 			}
+ 
+@@ -358,6 +360,15 @@ func makeServersForGroup(addr string, group []*Config) ([]caddy.Server, error) {
+ 				return nil, err
+ 			}
+ 			servers = append(servers, s)
++
++		case transport.QDOH:
++			// Normalize qdoh:// to https:// so ServerHTTPS can parse the address.
++			addrHTTPS := transport.HTTPS + "://" + addr[len(transport.QDOH+"://"):]
++			s, err := NewServerHTTPS(addrHTTPS, group)
++			if err != nil {
++				return nil, err
++			}
++			servers = append(servers, s)
+ 		}
+ 	}
+ 	return servers, nil
+diff --git a/plugin.cfg b/plugin.cfg
+index a4fc637c0..cccbbfa41 100644
+--- a/plugin.cfg
++++ b/plugin.cfg
+@@ -29,6 +29,7 @@ quic:quic
+ grpc_server:grpc_server
+ https:https
+ https3:https3
++qdoh:qdoh
+ timeouts:timeouts
+ multisocket:multisocket
+ reload:reload
+diff --git a/plugin/pkg/parse/transport.go b/plugin/pkg/parse/transport.go
+index c01d29eb3..ac57bace5 100644
+--- a/plugin/pkg/parse/transport.go
++++ b/plugin/pkg/parse/transport.go
+@@ -31,6 +31,10 @@ func Transport(s string) (trans string, addr string) {
+ 		s = s[len(transport.HTTPS3+"://"):]
+ 		return transport.HTTPS3, s
+ 
++	case strings.HasPrefix(s, transport.QDOH+"://"):
++		s = s[len(transport.QDOH+"://"):]
++		return transport.QDOH, s
++
+ 	case strings.HasPrefix(s, transport.HTTPS+"://"):
+ 		s = s[len(transport.HTTPS+"://"):]
+ 		return transport.HTTPS, s
+diff --git a/plugin/pkg/transport/transport.go b/plugin/pkg/transport/transport.go
+index 6b8b53b1a..11c15a7db 100644
+--- a/plugin/pkg/transport/transport.go
++++ b/plugin/pkg/transport/transport.go
+@@ -8,6 +8,7 @@ const (
+ 	GRPC   = "grpc"
+ 	HTTPS  = "https"
+ 	HTTPS3 = "https3"
++	QDOH   = "qdoh"
+ 	UNIX   = "unix"
+ )
+ 
+@@ -23,4 +24,6 @@ const (
+ 	GRPCPort = "443"
+ 	// HTTPSPort is the default port for DNS-over-HTTPS.
+ 	HTTPSPort = "443"
++	// QDOHPort is the default port for QDOH.
++	QDOHPort = "443"
+ )
