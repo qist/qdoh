@@ -100,6 +100,7 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 
 	ctx := q.buildContext(r)
 	dw := newResponseWriter(r)
+	defer releaseResponseWriter(dw)
 	q.Next.ServeDNS(ctx, dw, msg)
 
 	if dw.msg == nil {
@@ -153,6 +154,8 @@ func toResolveJSON(msg *dns.Msg, qtypeStr string) resolveResult {
 }
 
 // rrData extracts the data field from a DNS resource record.
+// For common types it avoids string formatting; for unknown types it
+// falls back to parsing the rr.String() output.
 func rrData(rr dns.RR) string {
 	switch v := rr.(type) {
 	case *dns.A:
@@ -177,9 +180,8 @@ func rrData(rr dns.RR) string {
 		return v.Value
 	default:
 		s := rr.String()
-		header := rr.Header().String()
-		if strings.HasPrefix(s, header) {
-			return strings.TrimSpace(s[len(header):])
+		if h := rr.Header().String(); len(h) > 0 && strings.HasPrefix(s, h) {
+			return strings.TrimSpace(s[len(h):])
 		}
 		return s
 	}

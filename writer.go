@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/miekg/dns"
 )
@@ -12,39 +13,64 @@ import (
 // It carries the HTTP client and server addresses for plugin compatibility
 // (e.g., dnstap, log).
 type responseWriter struct {
-	msg    *dns.Msg
-	raddr  net.Addr
-	laddr  net.Addr
+	msg   *dns.Msg
+	raddr net.TCPAddr
+	laddr net.Addr
+}
+
+// writerPool reuses responseWriter objects to reduce per-request allocations.
+var writerPool = sync.Pool{
+	New: func() interface{} {
+		return &responseWriter{}
+	},
 }
 
 // newResponseWriter creates a responseWriter with addresses from the HTTP request.
 func newResponseWriter(r *http.Request) *responseWriter {
+	w := writerPool.Get().(*responseWriter)
+	w.msg = nil
+	w.laddr = nil
+	// Reset raddr to zero-value; we'll fill it below.
+	w.raddr = net.TCPAddr{}
+
 	h, p, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		// RemoteAddr without port (e.g. unix socket); use as-is.
-		return &responseWriter{raddr: parseTCPAddr(net.ParseIP(r.RemoteAddr), 0)}
+		w.raddr.IP = parseIP(r.RemoteAddr)
+		w.raddr.Port = 0
+	} else {
+		port, _ := strconv.Atoi(p)
+		if port < 0 || port > 65535 {
+			port = 0
+		}
+		w.raddr.IP = parseIP(h)
+		w.raddr.Port = port
 	}
-	port, _ := strconv.Atoi(p)
-	if port < 0 || port > 65535 {
-		port = 0
-	}
-	raddr := parseTCPAddr(net.ParseIP(h), port)
 
-	var laddr net.Addr
 	if la, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-		laddr = la
+		w.laddr = la
 	}
 
-	return &responseWriter{raddr: raddr, laddr: laddr}
+	return w
 }
 
-// parseTCPAddr builds a *net.TCPAddr, falling back to a zero-value address
-// when ip is nil so RemoteAddr() never returns nil.
-func parseTCPAddr(ip net.IP, port int) net.Addr {
+// releaseResponseWriter returns the responseWriter to the pool.
+// Callers must ensure the responseWriter is no longer referenced after release.
+func releaseResponseWriter(w *responseWriter) {
+	w.msg = nil
+	w.raddr = net.TCPAddr{}
+	w.laddr = nil
+	writerPool.Put(w)
+}
+
+// parseIP parses an IP string, returning net.IPv4zero for invalid/nil IPs
+// so RemoteAddr() never returns a zero-value net.Addr.
+func parseIP(s string) net.IP {
+	ip := net.ParseIP(s)
 	if ip == nil {
-		ip = net.IPv4zero
+		return net.IPv4zero
 	}
-	return &net.TCPAddr{IP: ip, Port: port}
+	return ip
 }
 
 func (w *responseWriter) WriteMsg(m *dns.Msg) error {
@@ -57,10 +83,10 @@ func (w *responseWriter) Write(b []byte) (int, error) {
 	return len(b), w.msg.Unpack(b)
 }
 
-func (w *responseWriter) RemoteAddr() net.Addr  { return w.raddr }
-func (w *responseWriter) LocalAddr() net.Addr    { return w.laddr }
-func (w *responseWriter) Network() string        { return "tcp" }
-func (w *responseWriter) Close() error           { return nil }
-func (w *responseWriter) TsigStatus() error      { return nil }
-func (w *responseWriter) TsigTimersOnly(_ bool)  {}
-func (w *responseWriter) Hijack()                {}
+func (w *responseWriter) RemoteAddr() net.Addr { return &w.raddr }
+func (w *responseWriter) LocalAddr() net.Addr  { return w.laddr }
+func (w *responseWriter) Network() string      { return "tcp" }
+func (w *responseWriter) Close() error         { return nil }
+func (w *responseWriter) TsigStatus() error   { return nil }
+func (w *responseWriter) TsigTimersOnly(_ bool) {}
+func (w *responseWriter) Hijack()             {}

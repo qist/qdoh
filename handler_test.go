@@ -209,6 +209,22 @@ func BenchmarkHandleDNSQueryGET(b *testing.B) {
 	}
 }
 
+// BenchmarkCacheControl measures the cacheControl hot path.
+func BenchmarkCacheControl(b *testing.B) {
+	msg := new(dns.Msg)
+	msg.SetReply(new(dns.Msg))
+	msg.Answer = append(msg.Answer, &dns.A{
+		Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+		A:   net.ParseIP("93.184.216.34"),
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = cacheControl(msg)
+	}
+}
+
 // bytesReader wraps a byte slice into an io.Reader.
 type bytesReader []byte
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/coredns/coredns/core/dnsserver"
 
@@ -14,9 +15,26 @@ import (
 )
 
 const (
-	maxDNSMessageSize = 65536   // maximum DNS message size (RFC 1035)
-	maxBase64Len      = 87382   // base64 expansion of 65536 bytes
+	maxDNSMessageSize = 65536 // maximum DNS message size (RFC 1035)
+	maxBase64Len      = 87382 // base64 expansion of 65536 bytes
 )
+
+// packBufPool reuses []byte buffers for dns.Msg.PackBuffer to reduce
+// allocations on the hot path. Each buffer is at most 65536 bytes.
+var packBufPool = sync.Pool{
+	New: func() interface{} {
+		b := make([]byte, 0, 512)
+		return &b
+	},
+}
+
+// cacheControlBufPool reuses []byte for strconv.AppendUint in cacheControl.
+var cacheControlBufPool = sync.Pool{
+	New: func() interface{} {
+		b := make([]byte, 0, 32)
+		return &b
+	},
+}
 
 const (
 	mimeType     = "application/dns-message"
@@ -49,6 +67,7 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 
 	ctx := q.buildContext(r)
 	dw := newResponseWriter(r)
+	defer releaseResponseWriter(dw)
 	q.Next.ServeDNS(ctx, dw, msg)
 
 	if dw.msg == nil {
@@ -56,11 +75,22 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	buf, err := dw.msg.Pack()
+	bufp := packBufPool.Get().(*[]byte)
+	buf, err := dw.msg.PackBuffer(*bufp)
 	if err != nil {
+		packBufPool.Put(bufp)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// If PackBuffer allocated a new (larger) slice, recycle it instead
+	// of the original pool buffer.  When it reuses *bufp, the returned
+	// slice shares the same backing array.
+	defer func() {
+		if cap(buf) > cap(*bufp) {
+			*bufp = buf[:0]
+		}
+		packBufPool.Put(bufp)
+	}()
 
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", cacheControl(dw.msg))
@@ -136,13 +166,21 @@ func decodeRequest(w http.ResponseWriter, r *http.Request) (*dns.Msg, error) {
 // cached with the positive-answer TTL: we use the SOA MINIMUM field as the
 // negative caching TTL, falling back to no-store when no SOA is present.
 func cacheControl(msg *dns.Msg) string {
+	var ttl uint32
 	if msg.Rcode == dns.RcodeSuccess {
-		return "max-age=" + strconv.FormatUint(uint64(minTTL(msg)), 10)
+		ttl = minTTL(msg)
+	} else {
+		ttl = negativeTTL(msg)
+		if ttl == 0 {
+			return "no-store"
+		}
 	}
-	if ttl := negativeTTL(msg); ttl > 0 {
-		return "max-age=" + strconv.FormatUint(uint64(ttl), 10)
-	}
-	return "no-store"
+	bufp := cacheControlBufPool.Get().(*[]byte)
+	*bufp = append((*bufp)[:0], "max-age="...)
+	*bufp = strconv.AppendUint(*bufp, uint64(ttl), 10)
+	s := string(*bufp)
+	cacheControlBufPool.Put(bufp)
+	return s
 }
 
 // minTTL returns the minimum TTL across all answer records, default 300s.
