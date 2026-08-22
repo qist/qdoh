@@ -19,7 +19,7 @@ var log = clog.NewWithPlugin(pluginName)
 const (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
-	writeTimeout      = 10 * time.Second
+	writeTimeout      = 30 * time.Second
 	idleTimeout       = 120 * time.Second
 	maxHeaderBytes    = 16 << 10
 	maxInFlight       = 8192
@@ -52,8 +52,10 @@ func (q *QDOH) start() error {
 	if q.quic {
 		udpConn, err = reuseport.ListenPacket("udp", q.addr)
 		if err != nil {
-			ln.Close()
-			return fmt.Errorf("qdoh: failed to listen UDP on %s: %v", q.addr, err)
+			// Degrade gracefully: keep HTTPS/2 running without HTTP/3
+			// instead of failing the whole server startup.
+			log.Warningf("qdoh: failed to listen UDP on %s, HTTP/3 disabled: %v", q.addr, err)
+			q.quic = false
 		}
 	}
 

@@ -63,7 +63,7 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Cache-Control", "max-age="+strconv.FormatUint(uint64(minTTL(dw.msg)), 10))
+	w.Header().Set("Cache-Control", cacheControl(dw.msg))
 	w.Header().Set("Content-Length", strconv.Itoa(len(buf)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf)
@@ -130,6 +130,21 @@ func decodeRequest(w http.ResponseWriter, r *http.Request) (*dns.Msg, error) {
 	}
 }
 
+// cacheControl builds the Cache-Control header value per RFC 8484 / RFC 2308.
+// Successful responses are cached for the minimum TTL across answer records
+// (default 300s). Negative responses (NXDOMAIN, SERVFAIL, ...) must not be
+// cached with the positive-answer TTL: we use the SOA MINIMUM field as the
+// negative caching TTL, falling back to no-store when no SOA is present.
+func cacheControl(msg *dns.Msg) string {
+	if msg.Rcode == dns.RcodeSuccess {
+		return "max-age=" + strconv.FormatUint(uint64(minTTL(msg)), 10)
+	}
+	if ttl := negativeTTL(msg); ttl > 0 {
+		return "max-age=" + strconv.FormatUint(uint64(ttl), 10)
+	}
+	return "no-store"
+}
+
 // minTTL returns the minimum TTL across all answer records, default 300s.
 func minTTL(msg *dns.Msg) uint32 {
 	if len(msg.Answer) == 0 {
@@ -142,4 +157,15 @@ func minTTL(msg *dns.Msg) uint32 {
 		}
 	}
 	return ttl
+}
+
+// negativeTTL returns the SOA MINIMUM field (RFC 2308 negative caching TTL)
+// from the authority section, or 0 if no SOA is present.
+func negativeTTL(msg *dns.Msg) uint32 {
+	for _, rr := range msg.Ns {
+		if soa, ok := rr.(*dns.SOA); ok {
+			return soa.Minttl
+		}
+	}
+	return 0
 }
