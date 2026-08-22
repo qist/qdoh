@@ -77,7 +77,9 @@ func (q *QDOH) start() error {
 		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	go func() {
-		if err := q.srv.Serve(tls.NewListener(q.ln, tlsConfig)); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+		// Serve directly on the TCP listener; the http.Server's TLSConfig
+		// handles the TLS handshake, avoiding double-wrapping with tls.NewListener.
+		if err := q.srv.ServeTLS(q.ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 			log.Errorf("HTTPS server stopped: %v", err)
 		}
 	}()
@@ -112,8 +114,18 @@ func (q *QDOH) start() error {
 	return nil
 }
 
-// stop closes the HTTP servers and their listeners.
+// stop gracefully closes the HTTP servers and their listeners.
 func (q *QDOH) stop() {
+	// Close listeners first to stop accepting new connections,
+	// then shut down the servers to drain in-flight requests.
+	if q.ln != nil {
+		q.ln.Close()
+		q.ln = nil
+	}
+	if q.udpConn != nil {
+		q.udpConn.Close()
+		q.udpConn = nil
+	}
 	if q.h3srv != nil {
 		q.h3srv.Close()
 		q.h3srv = nil
@@ -121,13 +133,5 @@ func (q *QDOH) stop() {
 	if q.srv != nil {
 		q.srv.Close()
 		q.srv = nil
-	}
-	if q.udpConn != nil {
-		q.udpConn.Close()
-		q.udpConn = nil
-	}
-	if q.ln != nil {
-		q.ln.Close()
-		q.ln = nil
 	}
 }

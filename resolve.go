@@ -43,6 +43,10 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"Error": "missing required 'name' parameter"})
 		return
 	}
+	if len(name) > 255 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"Error": "name too long"})
+		return
+	}
 
 	qtypeStr := r.URL.Query().Get("type")
 	if qtypeStr == "" {
@@ -94,7 +98,7 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := buildContext(r)
+	ctx := q.buildContext(r)
 	dw := newResponseWriter(r)
 	q.Next.ServeDNS(ctx, dw, msg)
 
@@ -111,13 +115,17 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // toResolveJSON converts a DNS message to a JSON response.
 func toResolveJSON(msg *dns.Msg, qtypeStr string) resolveResult {
+	var qname string
+	if len(msg.Question) > 0 {
+		qname = msg.Question[0].Name
+	}
 	result := resolveResult{
-		Name:   msg.Question[0].Name,
+		Name:   qname,
 		Type:   qtypeStr,
 		Status: msg.Rcode,
 		Answer: make([]resolveAnswer, 0, len(msg.Answer)),

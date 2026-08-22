@@ -33,6 +33,7 @@ type QDOH struct {
 	srv      *http.Server
 	h3srv    *http3.Server
 	inFlight chan struct{}
+	dnssrv   *dnsserver.Server // for metrics WithServer() and k8s_external/view compatibility
 }
 
 func setup(c *caddy.Controller) error {
@@ -86,6 +87,12 @@ func setup(c *caddy.Controller) error {
 
 	// Prevent CoreDNS from creating a DNS server (we run our own HTTP server).
 	conf.ListenHosts = nil
+
+	// Create a dnsserver.Server stub for context propagation.
+	// metrics.WithServer() does ctx.Value(Key{}).(*Server).Addr,
+	// k8s_external/view also read *Server from context.
+	// We set it to a stub with the correct Addr so those plugins work.
+	q.dnssrv = &dnsserver.Server{Addr: "qdoh://" + q.addr}
 
 	// Compile plugin chain in OnStartup — all directives have been processed
 	// by then, so conf.Plugin contains the full chain (forward, log, etc.).

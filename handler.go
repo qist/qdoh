@@ -14,6 +14,11 @@ import (
 )
 
 const (
+	maxDNSMessageSize = 65536   // maximum DNS message size (RFC 1035)
+	maxBase64Len      = 87382   // base64 expansion of 65536 bytes
+)
+
+const (
 	mimeType     = "application/dns-message"
 	dnsQueryPath = "/dns-query"
 	resolvePath  = "/resolve"
@@ -27,7 +32,7 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	defer q.release()
 
-	msg, err := decodeRequest(r)
+	msg, err := decodeRequest(w, r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -42,7 +47,7 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := buildContext(r)
+	ctx := q.buildContext(r)
 	dw := newResponseWriter(r)
 	q.Next.ServeDNS(ctx, dw, msg)
 
@@ -58,10 +63,10 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Cache-Control", fmt.Sprintf("max-age=%d", minTTL(dw.msg)))
+	w.Header().Set("Cache-Control", "max-age="+strconv.FormatUint(uint64(minTTL(dw.msg)), 10))
 	w.Header().Set("Content-Length", strconv.Itoa(len(buf)))
 	w.WriteHeader(http.StatusOK)
-	w.Write(buf)
+	_, _ = w.Write(buf)
 }
 
 func (q *QDOH) acquire() bool {
@@ -83,20 +88,26 @@ func (q *QDOH) release() {
 }
 
 // buildContext creates a context with CoreDNS keys for the plugin chain.
-func buildContext(r *http.Request) context.Context {
-	ctx := context.WithValue(r.Context(), dnsserver.Key{}, nil)
+// The dnsserver.Server stub is stored under dnsserver.Key{} so that
+// metrics.WithServer() returns the correct server_addr label, and
+// k8s_external/view can access *dnsserver.Server from context.
+func (q *QDOH) buildContext(r *http.Request) context.Context {
+	ctx := context.WithValue(r.Context(), dnsserver.Key{}, q.dnssrv)
 	ctx = context.WithValue(ctx, dnsserver.LoopKey{}, 0)
 	ctx = context.WithValue(ctx, dnsserver.HTTPRequestKey{}, r)
 	return ctx
 }
 
 // decodeRequest converts an HTTP request to a DNS message (RFC 8484).
-func decodeRequest(r *http.Request) (*dns.Msg, error) {
+func decodeRequest(w http.ResponseWriter, r *http.Request) (*dns.Msg, error) {
 	switch r.Method {
 	case http.MethodGet:
 		b64 := r.URL.Query().Get("dns")
 		if b64 == "" {
 			return nil, fmt.Errorf("missing 'dns' query parameter")
+		}
+		if len(b64) > maxBase64Len {
+			return nil, fmt.Errorf("dns parameter too large")
 		}
 		buf, err := base64.RawURLEncoding.DecodeString(b64)
 		if err != nil {
@@ -107,7 +118,7 @@ func decodeRequest(r *http.Request) (*dns.Msg, error) {
 
 	case http.MethodPost:
 		defer r.Body.Close()
-		buf, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 65536))
+		buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDNSMessageSize))
 		if err != nil {
 			return nil, fmt.Errorf("read body: %v", err)
 		}

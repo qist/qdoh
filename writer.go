@@ -19,8 +19,15 @@ type responseWriter struct {
 
 // newResponseWriter creates a responseWriter with addresses from the HTTP request.
 func newResponseWriter(r *http.Request) *responseWriter {
-	h, p, _ := net.SplitHostPort(r.RemoteAddr)
+	h, p, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		// RemoteAddr without port (e.g. unix socket); use as-is.
+		return &responseWriter{raddr: &net.TCPAddr{IP: net.ParseIP(r.RemoteAddr)}}
+	}
 	port, _ := strconv.Atoi(p)
+	if port < 0 || port > 65535 {
+		port = 0
+	}
 	raddr := &net.TCPAddr{IP: net.ParseIP(h), Port: port}
 
 	var laddr net.Addr

@@ -185,9 +185,9 @@ qdoh 通过标准 `dns.ResponseWriter` 接口和 `context.Context` 传递请求�
 | errors | ✅ | 正常错误处理 |
 | dnstap | ✅ | RemoteAddr 已设置 |
 | acl | ✅ | 可基于 IP 过滤 |
-| metrics | ⚠️ | 可用，但 server_addr 标签为空 |
-| k8s_external | ⚠️ | 需要完整 Server 上下文，不推荐搭配使用 |
-| view | ⚠️ | 需要完整 Server 上下文，不推荐搭配使用 |
+| metrics | ✅ | server_addr 标签正确填充为 `qdoh://<addr>` |
+| k8s_external | ✅ | 通过 dnsserver.Server stub 获取上下文 |
+| view | ✅ | 通过 dnsserver.Server stub 获取上下文 |
 
 ## 反向代理
 
