@@ -26,24 +26,39 @@ var writerPool = sync.Pool{
 }
 
 // newResponseWriter creates a responseWriter with addresses from the HTTP request.
+// When behind a reverse proxy (nginx, etc.), the real client IP is extracted
+// from X-Forwarded-For / X-Real-IP headers so that log, acl, and other plugins
+// see the actual client address instead of the proxy's address.
 func newResponseWriter(r *http.Request) *responseWriter {
 	w := writerPool.Get().(*responseWriter)
 	w.msg = nil
 	w.laddr = nil
-	// Reset raddr to zero-value; we'll fill it below.
 	w.raddr = net.TCPAddr{}
+
+	// Extract real client IP: X-Forwarded-For > X-Real-IP > RemoteAddr.
+	// Port is always taken from RemoteAddr (the TCP connection source).
+	var host string
+	if realIP := clientIPFromRequest(r); realIP != nil {
+		host = realIP.String()
+	}
 
 	h, p, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		// RemoteAddr without port (e.g. unix socket); use as-is.
-		w.raddr.IP = parseIP(r.RemoteAddr)
+		// RemoteAddr without port (e.g. unix socket).
+		if host == "" {
+			host = r.RemoteAddr
+		}
+		w.raddr.IP = parseIP(host)
 		w.raddr.Port = 0
 	} else {
+		if host == "" {
+			host = h
+		}
 		port, _ := strconv.Atoi(p)
 		if port < 0 || port > 65535 {
 			port = 0
 		}
-		w.raddr.IP = parseIP(h)
+		w.raddr.IP = parseIP(host)
 		w.raddr.Port = port
 	}
 

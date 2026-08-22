@@ -148,11 +148,15 @@ curl -sk "https://localhost:443/resolve?name=example.com&cip=8.8.8.8"
 log . "{remote} {type} {name} {class} {size} {rcode} {duration}"
 ```
 
+`{remote}` 会自动显示真实客户端 IP：当请求经过 nginx 等反向代理时，会从 `X-Forwarded-For` / `X-Real-IP` 头提取真实 IP，而非代理地址。
+
+IP 优先级：`X-Forwarded-For`（第一个 IP）> `X-Real-IP` > TCP 连接地址
+
 支持的占位符：
 
 | 占位符 | 说明 | 示例 |
 |--------|------|------|
-| `{remote}` | 客户端 IP | `10.0.0.1` |
+| `{remote}` | 客户端 IP（自动识别代理头） | `203.0.113.5` |
 | `{port}` | 客户端端口 | `52341` |
 | `{type}` | 查询类型 | `A` |
 | `{name}` | 查询域名 | `example.com.` |
@@ -191,6 +195,10 @@ qdoh 通过标准 `dns.ResponseWriter` 接口和 `context.Context` 传递请求�
 
 ## 反向代理
 
+当 qdoh 位于 nginx 等反向代理后面时，`log` 插件的 `{remote}`、`acl` 插件的 IP 过滤、`dnstap` 等都会自动使用 `X-Forwarded-For` / `X-Real-IP` 中的真实客户端 IP，无需额外配置。
+
+nginx 配置示例：
+
 ```nginx
 location /dns-query {
     proxy_pass https://coredns:443;
@@ -202,6 +210,12 @@ location /resolve {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
+```
+
+配置后，日志将显示真实客户端 IP 而非 nginx 地址：
+
+```
+[INFO] 203.0.113.5 A www.example.com. IN 45 NOERROR 0.002s
 ```
 
 ## 架构
