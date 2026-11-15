@@ -103,8 +103,8 @@ func TestHandleDNSQuery_MethodNotAllowed(t *testing.T) {
 
 	q.handleDNSQuery(w, req)
 
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("expected status 400, got %d", w.Code)
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("expected status 405, got %d", w.Code)
 	}
 }
 

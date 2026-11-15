@@ -3,10 +3,12 @@ package qdoh
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/coredns/coredns/core/dnsserver"
@@ -28,14 +30,6 @@ var packBufPool = sync.Pool{
 	},
 }
 
-// cacheControlBufPool reuses []byte for strconv.AppendUint in cacheControl.
-var cacheControlBufPool = sync.Pool{
-	New: func() interface{} {
-		b := make([]byte, 0, 32)
-		return &b
-	},
-}
-
 const (
 	mimeType     = "application/dns-message"
 	dnsQueryPath = "/dns-query"
@@ -44,20 +38,23 @@ const (
 
 // handleDNSQuery handles standard DNS-over-HTTPS requests (RFC 8484).
 func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
+	// The in-flight slot is taken before the body is read: the cap protects
+	// memory and upstream capacity, and ReadTimeout bounds slow uploads.
 	if !q.acquire() {
 		http.Error(w, "server busy", http.StatusServiceUnavailable)
 		return
 	}
 	defer q.release()
 
-	msg, err := decodeRequest(w, r)
+	msg, code, err := decodeRequest(w, r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), code)
 		return
 	}
 
+	clientIP := clientIPFromRequest(r)
 	if q.edns0 {
-		addECSFromHTTP(msg, r)
+		addECS(msg, clientIP)
 	}
 
 	if q.Next == nil {
@@ -66,7 +63,7 @@ func (q *QDOH) handleDNSQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := q.buildContext(r)
-	dw := newResponseWriter(r)
+	dw := newResponseWriterWithIP(r, clientIP)
 	defer releaseResponseWriter(dw)
 	q.Next.ServeDNS(ctx, dw, msg)
 
@@ -129,34 +126,42 @@ func (q *QDOH) buildContext(r *http.Request) context.Context {
 }
 
 // decodeRequest converts an HTTP request to a DNS message (RFC 8484).
-func decodeRequest(w http.ResponseWriter, r *http.Request) (*dns.Msg, error) {
+// The returned code is the HTTP status to use when err is non-nil.
+func decodeRequest(w http.ResponseWriter, r *http.Request) (*dns.Msg, int, error) {
 	switch r.Method {
 	case http.MethodGet:
 		b64 := r.URL.Query().Get("dns")
 		if b64 == "" {
-			return nil, fmt.Errorf("missing 'dns' query parameter")
+			return nil, http.StatusBadRequest, fmt.Errorf("missing 'dns' query parameter")
 		}
 		if len(b64) > maxBase64Len {
-			return nil, fmt.Errorf("dns parameter too large")
+			return nil, http.StatusRequestURITooLong, fmt.Errorf("dns parameter too large")
 		}
 		buf, err := base64.RawURLEncoding.DecodeString(b64)
 		if err != nil {
-			return nil, fmt.Errorf("invalid base64: %v", err)
+			return nil, http.StatusBadRequest, fmt.Errorf("invalid base64: %v", err)
 		}
 		msg := new(dns.Msg)
-		return msg, msg.Unpack(buf)
+		return msg, http.StatusOK, msg.Unpack(buf)
 
 	case http.MethodPost:
+		if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, mimeType) {
+			return nil, http.StatusUnsupportedMediaType, fmt.Errorf("unsupported content type %q", ct)
+		}
 		defer r.Body.Close()
 		buf, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDNSMessageSize))
 		if err != nil {
-			return nil, fmt.Errorf("read body: %v", err)
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				return nil, http.StatusRequestEntityTooLarge, fmt.Errorf("request body too large")
+			}
+			return nil, http.StatusBadRequest, fmt.Errorf("read body: %v", err)
 		}
 		msg := new(dns.Msg)
-		return msg, msg.Unpack(buf)
+		return msg, http.StatusOK, msg.Unpack(buf)
 
 	default:
-		return nil, fmt.Errorf("method not allowed")
+		return nil, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed")
 	}
 }
 
@@ -175,12 +180,11 @@ func cacheControl(msg *dns.Msg) string {
 			return "no-store"
 		}
 	}
-	bufp := cacheControlBufPool.Get().(*[]byte)
-	*bufp = append((*bufp)[:0], "max-age="...)
-	*bufp = strconv.AppendUint(*bufp, uint64(ttl), 10)
-	s := string(*bufp)
-	cacheControlBufPool.Put(bufp)
-	return s
+	// Stack buffer: the only allocation is the resulting string.
+	var buf [24]byte
+	b := append(buf[:0], "max-age="...)
+	b = strconv.AppendUint(b, uint64(ttl), 10)
+	return string(b)
 }
 
 // minTTL returns the minimum TTL across all answer records, default 300s.

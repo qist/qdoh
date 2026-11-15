@@ -30,6 +30,12 @@ var writerPool = sync.Pool{
 // from X-Forwarded-For / X-Real-IP headers so that log, acl, and other plugins
 // see the actual client address instead of the proxy's address.
 func newResponseWriter(r *http.Request) *responseWriter {
+	return newResponseWriterWithIP(r, clientIPFromRequest(r))
+}
+
+// newResponseWriterWithIP is newResponseWriter with the client IP already
+// resolved, so callers that also need it for ECS do not parse it twice.
+func newResponseWriterWithIP(r *http.Request, clientIP net.IP) *responseWriter {
 	w := writerPool.Get().(*responseWriter)
 	w.msg = nil
 	w.laddr = nil
@@ -38,8 +44,8 @@ func newResponseWriter(r *http.Request) *responseWriter {
 	// Extract real client IP: X-Forwarded-For > X-Real-IP > RemoteAddr.
 	// Port is always taken from RemoteAddr (the TCP connection source).
 	var host string
-	if realIP := clientIPFromRequest(r); realIP != nil {
-		host = realIP.String()
+	if clientIP != nil {
+		host = clientIP.String()
 	}
 
 	h, p, err := net.SplitHostPort(r.RemoteAddr)

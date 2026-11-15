@@ -12,7 +12,12 @@ import (
 // It checks X-Forwarded-For, X-Real-IP headers for reverse proxy support.
 // If the message already contains an EDNS0 Client Subnet option, it is left unchanged.
 func addECSFromHTTP(msg *dns.Msg, r *http.Request) {
-	clientIP := clientIPFromRequest(r)
+	addECS(msg, clientIPFromRequest(r))
+}
+
+// addECS injects the given client subnet into msg. A nil clientIP is a no-op
+// and an existing ECS option is left untouched.
+func addECS(msg *dns.Msg, clientIP net.IP) {
 	if clientIP == nil {
 		return
 	}

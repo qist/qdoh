@@ -62,35 +62,28 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 		name = name + "."
 	}
 
+	// Resolve the socket peer once; it also feeds the response writer.
+	remoteIP := clientIPFromRequest(r)
+
 	// Determine client IP for EDNS0 Client Subnet.
-	var clientIP net.IP
+	var ecsIP net.IP
 	if cip := r.URL.Query().Get("cip"); cip != "" {
-		clientIP = net.ParseIP(cip)
+		ecsIP = net.ParseIP(cip)
+		if ecsIP == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"Error": "invalid 'cip' parameter"})
+			return
+		}
 	} else if q.edns0 {
-		clientIP = clientIPFromRequest(r)
+		ecsIP = remoteIP
 	}
 
 	msg := new(dns.Msg)
 	msg.SetQuestion(name, qtype)
 	msg.RecursionDesired = true
 
-	if clientIP != nil {
+	if ecsIP != nil {
 		msg.SetEdns0(4096, false)
-		if opt := msg.IsEdns0(); opt != nil {
-			family := uint16(1)
-			mask := uint8(24)
-			if clientIP.To4() == nil {
-				family = 2
-				mask = 48
-			}
-			opt.Option = append(opt.Option, &dns.EDNS0_SUBNET{
-				Code:          dns.EDNS0SUBNET,
-				Family:        family,
-				SourceNetmask: mask,
-				SourceScope:   0,
-				Address:       clientIP,
-			})
-		}
+		addECS(msg, ecsIP)
 	}
 
 	if q.Next == nil {
@@ -99,7 +92,7 @@ func (q *QDOH) handleResolve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := q.buildContext(r)
-	dw := newResponseWriter(r)
+	dw := newResponseWriterWithIP(r, remoteIP)
 	defer releaseResponseWriter(dw)
 	q.Next.ServeDNS(ctx, dw, msg)
 
